@@ -255,6 +255,134 @@ async def check_ok(self, event: AstrMessageEvent):
 
 事件钩子内部**不能使用 `yield` 发送消息**，应使用 `event.send()` 直接发送。
 
+## 知识库（RAG）
+
+AstrBot 内置知识库系统，支持文档上传、分块、向量化、检索的完整 RAG 流程。
+
+### 知识库管理器
+
+```python
+kb_mgr = self.context.kb_manager
+```
+
+### 核心 API（KnowledgeBaseManager）
+
+| 方法 | 说明 |
+|------|------|
+| `list_kbs()` | 列出所有知识库，返回 `list[KnowledgeBase]` |
+| `get_kb(kb_id)` | 通过 ID 获取知识库助手 `KBHelper` |
+| `get_kb_by_name(kb_name)` | 通过名称获取知识库助手 |
+| `create_kb(kb_name, ...)` | 创建知识库（必须提供 `embedding_provider_id`） |
+| `update_kb(kb_id, ...)` | 更新知识库配置 |
+| `delete_kb(kb_id)` | 删除知识库 |
+| `retrieve(query, kb_names, top_k_fusion, top_m_final)` | 检索知识库，返回 `{context_text, results}` |
+
+### KnowledgeBase 模型
+
+```python
+class KnowledgeBase:
+    kb_id: str           # UUID
+    kb_name: str         # 知识库名称
+    description: str     # 描述
+    emoji: str           # 表情（默认 📚）
+    embedding_provider_id: str  # Embedding 提供商 ID（必需）
+    rerank_provider_id: str     # Rerank 提供商 ID（可选）
+    chunk_size: int      # 分块大小（默认 512）
+    chunk_overlap: int   # 分块重叠（默认 50）
+    top_k_dense: int     # 稠密检索 TopK（默认 50）
+    top_k_sparse: int    # 稀疏检索 TopK（默认 50）
+    top_m_final: int     # 最终返回条数（默认 5）
+    doc_count: int       # 文档数量
+    chunk_count: int     # 分块数量
+```
+
+### KBHelper 方法
+
+```python
+# 上传文档
+doc = await kb_helper.upload_document(
+    file_name="guide.pdf",
+    file_content=bytes_data,
+    file_type="pdf",
+    chunk_size=512,
+    chunk_overlap=50,
+    batch_size=32,
+    progress_callback=my_progress_callback,  # (stage, current, total)
+)
+
+# 预分块文本上传（直接传纯文本块列表）
+doc = await kb_helper.upload_document(
+    file_name="custom_notes.txt",
+    file_content=None,
+    file_type="txt",
+    pre_chunked_text=["块1内容...", "块2内容..."],
+)
+```
+
+### 从插件中检索知识库
+
+```python
+from astrbot.core.tools.knowledge_base_tools import retrieve_knowledge_base
+
+context_text = await retrieve_knowledge_base(
+    query="用户的问题或关键词",
+    umo=event.unified_msg_origin,
+    context=self.context,
+)
+# context_text 为检索到的文本，None 表示无结果
+```
+
+### 内置知识库 Tool（LLM 自动调用）
+
+AstrBot 内置了 `KnowledgeBaseQueryTool`（`astr_kb_search`），会在 Agent 模式下自动根据用户问题检索知识库。插件也可以直接注册此 Tool。
+
+### 支持的文件格式
+
+- 文本（`.txt`）
+- PDF（`.pdf`）
+- EPUB（`.epub`）
+- URL 抓取（`extract_text_from_url`）
+- 图片中的文字（自动 OCR 提取）
+
+### KnowledgeBaseQueryTool（内置）
+
+```python
+@builtin_tool(config={...})
+@dataclass
+class KnowledgeBaseQueryTool(FunctionTool[AstrAgentContext]):
+    name: str = "astr_kb_search"
+    description: str = "Query the knowledge base for facts or relevant context."
+    # 自动从 session 配置或全局配置读取关联的知识库
+    async def call(self, context, **kwargs):
+        result = await retrieve_knowledge_base(
+            query=kwargs["query"],
+            umo=context.context.event.unified_msg_origin,
+            context=context.context.context,
+        )
+        return result or "No relevant knowledge found."
+```
+
+### 配置项
+
+知识库相关的配置在 `cmd_config.json` 中的 `provider_settings` 下：
+- `default_kb_collection` — 默认知识库名称
+- `kb_names` — 全局关联的知识库名称列表
+- `kb_final_top_k` — 最终返回文档数
+
+### 会话级知识库覆盖
+
+可为特定会话指定不同的知识库配置：
+
+```python
+from astrbot.api import sp
+
+# 设置会话知识库
+await sp.session_set(umo, "kb_config", {
+    "kb_ids": ["kb_id_1", "kb_id_2"],
+    "top_k": 10,
+})
+```
+
 ## 杂项
 
 ### 获取消息平台实例
